@@ -4,6 +4,9 @@ import struct
 MAX_MESSAGE_SIZE = 1024 * 1024  # 1 MB
 HEADER_SIZE = 4  # Size of the header in bytes
 
+
+#This part reads the exact number of bytes (n) from a network socket,
+#keeping track of incoming data until the full expected amount arrives.
 class ProtocolError(Exception):
     """Other side sent a message that is not valid according to the protocol."""
 
@@ -17,11 +20,8 @@ def recv_exact(sock, n):
         data.extend(chunk)
     return bytes(data)
 
-#This part reads the exact number of bytes (n) from a network socket,
-#keeping track of incoming data until the full expected amount arrives.
-
+ #turns dict into json
 def send_message(sock, obj): 
-    #turns dict into json
     body = json.dumps(obj).encode("utf-8")
    
     if len(body) > MAX_MESSAGE_SIZE:
@@ -29,6 +29,7 @@ def send_message(sock, obj):
 
     header = struct.pack(">I", len(body))
     sock.sendall(header + body)
+
 
 #this reads a length-prefixed JSON message from a 
 #network socket and converts it into a Python dictionary.
