@@ -3,7 +3,7 @@ import threading #allows for multiple threads to run at once
 import uuid #generates unique IDs for each user
 from datetime import datetime, timezone #gets the current date and time
 
-class DuplicateUserError(Exception):
+class DuplicateError(Exception):
     # Raised when trying to add a user that already exists in the database.
     pass
 
@@ -146,7 +146,7 @@ def create_user(self, username, password_hash, salt, full_name, role):
             return cur.lastrowid
     except sqlite3.IntegrityError as e:
             if "UNIQUE" in str(e):
-                raise DuplicateUserError(f"User '{username}' already exists")
+                raise DuplicateError(f"User '{username}' already exists")
             raise #check or foreign key constraint failure
 
 def get_user_by_username(self, username):
