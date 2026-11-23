@@ -135,24 +135,34 @@ class Database:
             return row_id, number
 
 #users \/
-def create_user(self, username, password_hash, salt, full_name, role):
-       #add a user and return the new user's id
-    try:
-            with self._lock, self._conn:
-                 cur = self._conn.execute(
-                     "INSERT INTO users (username, password_hash, salt, full_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                     (username, password_hash, salt, full_name, role, now_iso()),
-                 )
-            return cur.lastrowid
-    except sqlite3.IntegrityError as e:
-            if "UNIQUE" in str(e):
-                raise DuplicateError(f"User '{username}' already exists")
-            raise #check or foreign key constraint failure
+    def create_user(self, username, password_hash, salt, full_name, role):
+        #add a user and return the new user's id
+        try:
+                with self._lock, self._conn:
+                    cur = self._conn.execute(
+                        "INSERT INTO users (username, password_hash, salt, full_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (username, password_hash, salt, full_name, role, now_iso()),
+                    )
+                return cur.lastrowid
+        except sqlite3.IntegrityError as e:
+                if "UNIQUE" in str(e):
+                    raise DuplicateError(f"User '{username}' already exists")
+                raise #check or foreign key constraint failure
 
-def get_user_by_username(self, username):
-    #get a user by username
-    return self._one("SELECT * FROM users WHERE username = ?", (username,))
+    def get_user_by_username(self, username):
+        #get a user by username
+        return self._one("SELECT * FROM users WHERE username = ?", (username,))
 
-def get_user_by_id(self, user_id):
-    #get a user by id
-    return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
+    def get_user_by_id(self, user_id):
+        #get a user by id
+        return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
+
+    def list_users(self, role=None):
+        #All users or only the users with one role
+        columns = "id, username, full_name, role, created_at" #defining this so password hash isnt part of it
+        if role is None:
+            return self._all(f"SELECT {columns} FROM users ORDER BY id")
+        return self._all(
+            f"SELECT {columns} FROM users WHERE role = ? ORDER BY id", (role,)
+        )
+           
