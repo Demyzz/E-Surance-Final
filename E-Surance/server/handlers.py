@@ -1,11 +1,13 @@
 #handles holding the dispatcher, the route table, the peer directory, and the account actions
-
+import calendar
 import hashlib
 import hmac
 import logging
+import math
 import os
 import re
 import threading
+from datetime import date, datetime, timezone
 
 from server.database import DuplicateError
 
@@ -18,6 +20,13 @@ MIN_PASSWORD_LENGTH = 6
 
 ROLES = {"customer", "agent", "administrator"}  # valid user roles
 ALL = ROLES #all logged in roles
+
+POLICY_TYPES = ("LIFE", "HEALTH", "MOTOR", "PROPERTY")
+MAX_TERM_MONTHS = 600 #50 years
+CLAIM_STATUSES = ("PENDING", "APPROVED", "REJECTED")
+CLAIM_DECISIONS = ("APPROVED", "REJECTED")
+MAX_FILE_SIZE = 50 * 1024 * 1024 #50 mb limit
+SHA256_RE = re.compile(r"[0-9a-f]{64}") #pattern checker used to verify whether a piece of text looks like a valid SHA-256 digital fingerprint.
 
 class RequestError(Exception):
     #Raised when a request is invalid or cannot be processed
@@ -83,6 +92,45 @@ def _text(data, key, max_length=100):
         raise RequestError(f"{key} is too long")
     return value
 
+def _optional_text(data, key, max_length):
+    #A text field that can be missing, returns none if it is
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RequestError(f"{key} must be text")
+    value = value.strip()
+    if len(value) > max_length:
+        raise RequestError(f"{key} is too long")
+    return value or None
+
+def _amount(data, key): #money formatted as xx.xx
+    value = data.get(key)
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+       or not math.isfinite(value)):
+        raise RequestError(f"{key} must be a Number")
+    value = round(float(value), 2)
+    if value <= 0:
+        raise RequestError(f"{key} must be more than zero")
+    return value
+
+def _whole_number(data, key, low, high): #filters numbers and rejects non numbers
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise RequestError(f"{key} must be a whole number from {low} to {high}")
+    return value
+
+def _today():
+    return datetime.now(timezone.utc).date()
+
+def _add_months(start, months):
+    year, month0 = divmod(start.month - 1 + months, 12) #rolls extra months over into additional years
+    year += start.year
+    month = month0 + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
 #The service
 #This code initializes a Service with a database,
 #a peer directory, and a permission-controlled routing table mapping command names to functions.
@@ -99,7 +147,17 @@ class Service:
             "LOGOUT": (self.logout, ALL),
             "CREATE_USER": (self.create_user, ("administrator",)),
             "LIST_USERS": (self.list_users, ("administrator", "agent")),
-            "LIST_PEERS": (self.list_peers, ALL)
+            "LIST_PEERS": (self.list_peers, ALL),
+            "CREATE_POLICY": (self.create_policy, ("administrator", "agent")),
+            "LIST_POLICIES": (self.list_policies, ALL),
+            "PAY_PREMIUM": (self.pay_premium, ALL),
+            "LIST_PAYMENTS": (self.list_payments, ALL),
+            "FILE_CLAIM": (self.file_claim, ("customer",)),
+            "LIST_CLAIMS": (self.list_claims, ALL),
+            "DECIDE_CLAIM": (self.decide_claim, ("administrator",)),
+            "RECORD_DOCUMENT": (self.record_document, ALL),
+            "LIST_DOCUMENTS": (self.list_documents, ALL),
+            "SUMMARY": (self.summary, ("administrator",)),
         }
 
 #dispatcher
@@ -217,13 +275,11 @@ class Service:
         self.directory.remove(session.user["username"], session)
         session.user = None
         return "logged out"
-    
-
 
         #this one is the administrator creating an account with a custom role
     def create_user(self, session, data):
             role = data.get("role")
-            if role not in ROLES:
+            if not isinstance(role, str) or role not in ROLES:
                 raise RequestError("role must be customer, agent and administrator")
             user = self._make_account(
                 _text(data, "username"), _text(data, "password"), _text(data, "full_name"), role)
@@ -233,7 +289,7 @@ class Service:
         #lists users
     def list_users(self, session, data):
             role = data.get("role")
-            if role is not None and role not in ROLES:
+            if role is not None and (not isinstance(role, str) or role not in ROLES):
                 raise RequestError("Invalid Role")
             if session.user["role"] == "agent":
                 role = "customer" #agent sees customers only
@@ -242,6 +298,125 @@ class Service:
     def list_peers(self, session, data):
         return{"peers": self.directory.list()}
         
-        
+#insursnce actions
+
+    def _scope(self, session):
+        return session.user["role"], session.user ["id"]
+
+    def _policy_in_scope(self, session, data):
+        policy_no = _text(data, "policy_no")
+        policy = self.db.get_policy(policy_no, *self._scope(session))
+        if policy is None:
+            raise RequestError("policy not found")
+        return policy
+
+    def _claim_in_scope(self, session, claim_no):
+        claim = self.db.get_claim(claim_no, *self._scope(session))
+        if claim is None:
+            raise RequestError("claim not found")
+        return claim
+
+    def create_policy(self, session, data):
+        # Check the input first, then look in the database.
+        username = _text(data, "customer")
+        policy_type = _text(data, "policy_type").upper()
+        if policy_type not in POLICY_TYPES:
+            raise RequestError("policy_type must be LIFE, HEALTH, MOTOR, or PROPERTY")
+        coverage = _amount(data, "coverage")
+        premium = _amount(data, "premium")
+        if premium >= coverage:
+            raise RequestError("premium must be less than coverage")
+        term = _whole_number(data, "term_months", 1, MAX_TERM_MONTHS)
+
+        customer = self.db.get_user_by_username(username)
+        if customer is None or customer["role"] != "customer":
+            raise RequestError("customer not found")
+
+        start = _today()
+        number = self.db.create_policy(
+            customer["id"],
+            session.user["id"] if session.user["role"] == "agent" else None,
+            policy_type, coverage, premium,
+            start.isoformat(), _add_months(start, term).isoformat())
+        policy = self.db.get_policy(number, "administrator", session.user["id"])
+        return {"policy": policy}
+
+    def list_policies(self, session, data):
+        return {"policies": self.db.list_policies(*self._scope(session))}
+
+    def pay_premium(self, session, data):
+        policy_no = _text(data, "policy_no")
+        amount = _amount(data, "amount")
+        policy = self.db.get_policy(policy_no, *self._scope(session))
+        if policy is None:
+            raise RequestError("policy not found")
+        if policy["status"] != "ACTIVE":
+            raise RequestError("policy is not active")
+        reference, paid_at = self.db.create_payment(
+            policy["id"], amount, session.user["id"])
+        # This reply has the shape of the example in design Section 3.2.
+        return {"reference": reference, "policy_no": policy_no,
+                "amount": amount, "paid_at": paid_at}
+
+    def list_payments(self, session, data):
+        return {"payments": self.db.list_payments(*self._scope(session))}
+
+    def file_claim(self, session, data):
+        policy_no = _text(data, "policy_no")
+        description = _text(data, "description", max_length=1000)
+        amount = _amount(data, "amount")
+        policy = self.db.get_policy(policy_no, *self._scope(session))
+        if policy is None:
+            raise RequestError("policy not found")
+        if policy["status"] != "ACTIVE":
+            raise RequestError("policy is not active")
+        if policy["end_date"] < _today().isoformat():  # ISO dates sort as text
+            raise RequestError("policy has expired")
+        if amount > policy["coverage"]:
+            raise RequestError("claim amount is more than the coverage")
+        number = self.db.create_claim(policy["id"], description.strip(), amount)
+        return {"claim": self.db.get_claim(number, *self._scope(session))}
+
+    def list_claims(self, session, data):
+        status = data.get("status")
+        if status is not None:
+            if not isinstance(status, str) or status.upper() not in CLAIM_STATUSES:
+                raise RequestError("status must be PENDING, APPROVED, or REJECTED")
+            status = status.upper()
+        return {"claims": self.db.list_claims(*self._scope(session), status=status)}
+
+    def decide_claim(self, session, data):
+        claim_no = _text(data, "claim_no")
+        decision = _text(data, "decision").upper()
+        if decision not in CLAIM_DECISIONS:
+            raise RequestError("decision must be APPROVED or REJECTED")
+        remarks = _optional_text(data, "remarks", 500)
+        self._claim_in_scope(session, claim_no)  # "claim not found" if missing
+        if not self.db.decide_claim(claim_no, decision, session.user["id"], remarks):
+            raise RequestError("claim already has a decision")
+        return {"claim": self._claim_in_scope(session, claim_no)}
+
+    def record_document(self, session, data):
+        # The file itself went peer to peer. The server keeps only the proof:
+        # name, size, and checksum.
+        claim_no = _text(data, "claim_no")
+        filename = _text(data, "filename", max_length=255)
+        size = _whole_number(data, "size", 0, MAX_FILE_SIZE)
+        sha256 = _text(data, "sha256", max_length=64).lower()
+        if not SHA256_RE.fullmatch(sha256):
+            raise RequestError("sha256 must be 64 hexadecimal characters")
+        sent_to = _optional_text(data, "sent_to", 50)
+        claim = self._claim_in_scope(session, claim_no)
+        document = self.db.create_document(
+            claim["id"], filename.strip(), size, sha256, session.user["id"], sent_to)
+        return {"document": document}
+
+    def list_documents(self, session, data):
+        claim = self._claim_in_scope(session, _text(data, "claim_no"))
+        return {"documents": self.db.list_documents(claim["id"])}
+
+    def summary(self, session, data):
+        return self.db.summary()
+
 
 
