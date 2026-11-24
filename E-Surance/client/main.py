@@ -49,6 +49,10 @@ class Cancelled(Exception):
 def say(text=""):
     with print_lock:
         print(text, flush=True)
+        
+def clear_screen():
+    """Clear the terminal screen."""
+    os.system("cls" if os.name== "nt" else "clear")
 
 
 def notify(text):
@@ -357,6 +361,8 @@ class ClientApp:
         say("  Goodbye.")
 
     def render_menu(self, title, sections, zero_label, info=()):
+        clear_screen() #Clear Screen
+        say(banner())
         #draws the menu, returns {"1": function, "2": function, ...}
         actions = {}
         lines = list(info) + ([None] if info else [])
@@ -376,6 +382,9 @@ class ClientApp:
     def run_action(self, func):
         #runs one menu action and turns every kind of failure into a readable message
         was_logged_in = self.api.user is not None
+        clear_screen() #Clear Screen
+        say(banner())
+        
         try:
             func()
         except Cancelled:
@@ -396,33 +405,51 @@ class ClientApp:
 
     # --- menus ---
     def start_menu(self):
+        error = None
         sections = [("Welcome", [
             ("Log in", self.login),
             ("Register a new customer account", self.register),
             ("Check the server", self.server_status),
         ])]
-        actions = self.render_menu("E-SURANCE", sections, "Exit")
-        choice = input("  Choose: ").strip()
-        if choice == "0":
-            return False
-        if choice in actions:
-            self.run_action(actions[choice])
-        else:
-            say("  Type one of the numbers.")
-        return True
+        
+        #Keep displaying the landing Page even with error input and until a valid action is succeeded
+        
+        while True:
+            info = [error] if error else []
+            actions = self.render_menu(
+                "E-SURANCE",
+                sections,
+                "EXIT",
+                info
+            ) 
+            choice = input("  Choose: ").strip()
+            if choice == "0":
+                return False
+            if choice in actions:
+                self.run_action(actions[choice])
+                return True
+            #Display the error on the next landing-page redraw
+            error = "Invalid choice. Please enter one of the displayed numbers."
 
     def user_menu(self):
-        user = self.api.user
-        info = [f"{user['full_name']}  ({user['role']})",
+        error = None
+        while True:
+            user = self.api.user
+            info = [f"{user['full_name']}  ({user['role']})",
                 f"Server {self.host}:{self.port}   |   Peer port {self.node.port}"]
-        actions = self.render_menu("E-SURANCE MAIN MENU", self.sections_for(user["role"]), "Log out", info)
-        choice = input("  Choose: ").strip()
-        if choice == "0":
-            self.logout()
-        elif choice in actions:
-            self.run_action(actions[choice])
-        else:
-            say("  Type one of the numbers.")
+            
+            if error:
+                info.append(error)
+            actions = self.render_menu("E-SURANCE MAIN MENU", self.sections_for(user["role"]), "Log out", info)
+            choice = input("  Choose: ").strip()
+            if choice == "0":
+                self.logout()
+                return
+            if choice in actions:
+                self.run_action(actions[choice])
+                return
+            
+            error = "Invalid choice. Please enter one of the displayed numbers."
 
     def sections_for(self, role):
         #each role only sees what it can use. the server checks the role again anyway

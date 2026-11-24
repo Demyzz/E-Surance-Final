@@ -13,6 +13,10 @@ from server.handlers import Service, Session
 
 log = logging.getLogger("esurance.server")
 
+def clear_screen():
+    """Clear the terminal screen."""
+    os.system("cls" if os.name== "nt" else "clear")
+
 HOST = "0.0.0.0" #listen on every network card so other computers can connect
 PORT = 5000 #default port from the design
 ACCEPT_TIMEOUT = 0.5 #accept() wakes up every 0.5 seconds so Ctrl+C can stop the server
@@ -134,6 +138,8 @@ def main():
     parser.add_argument("--port", type=int, default=PORT, help="TCP port (default 5000)")
     parser.add_argument("--db", default="esurance.db", help="SQLite database file (default esurance.db)")
     args = parser.parse_args()
+    
+    clear_screen() #Clear previous terminal output when starting the server
 
     logging.basicConfig(
         level=logging.INFO,

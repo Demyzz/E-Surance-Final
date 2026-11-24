@@ -19,6 +19,9 @@ def say(text=""):
     with print_lock:
         print(text, flush=True)
 
+def clear_screen():
+    """Clear the terminal screen."""
+    os.system("cls" if os.name== "nt" else "clear")
 
 def notify(text):
     #prints something that just arrived from another peer
@@ -65,6 +68,7 @@ class PeerMenu:
             say() #Ctrl+C or end of input, leave quietly
         finally:
             self.node.stop()
+            clear_screen() #Clear Screen
             say("Goodbye.")
 
     def choose_peer(self):
