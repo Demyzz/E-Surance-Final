@@ -172,7 +172,77 @@ def ask(prompt, default=None):
 
 
 def ask_secret(prompt):
-    text = getpass.getpass(f"  {prompt}: ")
+    #fallback to getpass if stdin is not an interactive terminal (e.g. piped input)
+    if not sys.stdin.isatty():
+        text = getpass.getpass(f"  {prompt}: ")
+        if not text:
+            raise Cancelled()
+        return text
+
+    with print_lock:
+        sys.stdout.write(f"  {prompt}: ")
+        sys.stdout.flush()
+
+    chars = []
+    if sys.platform == "win32":
+        import msvcrt
+        while True:
+            ch = msvcrt.getwch()
+            if ch in ("\r", "\n"):
+                with print_lock:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                break
+            elif ch == "\x03": #Ctrl+C
+                raise KeyboardInterrupt
+            elif ch == "\x1a": #Ctrl+Z (EOF on Windows)
+                raise EOFError
+            elif ch in ("\x00", "\xe0"): #special keys (arrows, F-keys): consume the next code
+                msvcrt.getwch()
+            elif ch == "\x08": #Backspace
+                if chars:
+                    chars.pop()
+                    with print_lock:
+                        sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+            else:
+                chars.append(ch)
+                with print_lock:
+                    sys.stdout.write("*")
+                    sys.stdout.flush()
+    else:
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd)
+            while True:
+                ch = sys.stdin.read(1)
+                if ch in ("\r", "\n"):
+                    with print_lock:
+                        sys.stdout.write("\r\n")
+                        sys.stdout.flush()
+                    break
+                elif ch == "\x03": #Ctrl+C
+                    raise KeyboardInterrupt
+                elif ch == "\x04": #Ctrl+D (EOF on Unix)
+                    raise EOFError
+                elif ch in ("\x7f", "\x08"): #Backspace / Delete
+                    if chars:
+                        chars.pop()
+                        with print_lock:
+                            sys.stdout.write("\b \b")
+                            sys.stdout.flush()
+                else:
+                    chars.append(ch)
+                    with print_lock:
+                        sys.stdout.write("*")
+                        sys.stdout.flush()
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    text = "".join(chars)
     if not text:
         raise Cancelled()
     return text
